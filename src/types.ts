@@ -51,4 +51,14 @@ export interface BifrostPluginOptions {
    * source control.
    */
   apiKey?: string;
+
+  /**
+   * When `true`, sends an `x-bf-eh-zdr: true` header with every request to Bifrost. This is only a
+   * routing hint: it does not by itself guarantee zero data retention. Bifrost must have a routing
+   * rule that matches on this header and sends the request to providers with a ZDR policy.
+   *
+   * On opencode v2 this is only the starting value: the `/zdr` command changes it at runtime, and
+   * its choice is saved and takes precedence from then on.
+   */
+  zdr?: boolean;
 }

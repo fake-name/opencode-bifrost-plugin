@@ -79,6 +79,44 @@ To set overrides, pass them as plugin options in `opencode.json`:
 
 On opencode v1, use the array form (`["opencode-bifrost-plugin", { "contextSizeOverrides": { ... } }]`).
 
+## Zero data retention (ZDR) routing
+
+The plugin can send an `x-bf-eh-zdr: true` header with every request it makes to Bifrost. That covers both model discovery and every chat/inference request opencode sends through the `bifrost` provider. It's off by default.
+
+> [!WARNING]
+> **Enabling ZDR here does not guarantee zero data retention on its own.** The header is only a signal. Bifrost does nothing with it by default and will keep routing requests the way it always has. To get the guarantee, add routing rules in your Bifrost instance that match on the `x-bf-eh-zdr` header and send those requests only to providers or models with a ZDR policy that covers your use case. Decide what those rules should do when no ZDR-capable provider is available, such as rejecting the request instead of falling back. Check that the rules work before you rely on them.
+
+### Turning it on in config
+
+Set the `zdr` plugin option to `true`:
+
+```json
+{
+  "plugins": [
+    { "package": "opencode-bifrost-plugin", "options": { "zdr": true } }
+  ]
+}
+```
+
+On opencode v1, use the array form (`["opencode-bifrost-plugin", { "zdr": true }]`). On v1 this is the only way to change it, and a change needs a restart.
+
+### Switching it at runtime with `/zdr` (opencode v2 only)
+
+On opencode v2 the plugin adds a `/zdr` command, so you can switch without editing config or restarting:
+
+| Command | Effect |
+| --- | --- |
+| `/zdr` | Toggle |
+| `/zdr on` | Send the header |
+| `/zdr off` | Stop sending the header |
+| `/zdr status` | Show the current state without changing it |
+
+The change takes effect from the next request. The command replies in the session with the new state.
+
+The setting is **global, not per session**. It applies to every session and project using this plugin, and it is saved, so it survives restarts. Once you have used `/zdr`, its saved choice takes precedence over the `zdr` config option. The config option only sets the starting value until then.
+
+Check `/zdr status` before relying on ZDR in a session. A `/zdr off` from earlier stays in effect until you turn it back on.
+
 ## Development
 
 ```sh
@@ -99,6 +137,7 @@ To try local changes against a real opencode install before publishing, run `npm
 | Registration | mutate `cfg.provider.bifrost` | `ctx.provider.transform(editor => editor.add(...))` |
 | Provider package | `npm: "@ai-sdk/openai-compatible"` | `package: "@opencode/ai/providers/openai-compatible"` |
 | Connection | `options: { baseURL, apiKey }` | `settings: { baseURL, apiKey }` |
+| ZDR header | static `options.headers` | per request, via a `model.request` hook (so `/zdr` applies immediately) |
 | Model shape | `tool_call` / `attachment` / `modalities` | `capabilities: { tools, input, output }` |
 
 Releases are published to npm automatically on version tags — see [.github/PUBLISHING.md](.github/PUBLISHING.md) for the release process and one-time trusted-publishing bootstrap.

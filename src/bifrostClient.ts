@@ -21,7 +21,11 @@ const MODELS_PAGE_SIZE = 200;
 const MODELS_HARD_CAP = 10_000;
 
 /** Fetches every model Bifrost knows about, across every provider it has configured, paginating as needed. */
-export async function fetchModels(connection: BifrostConnection, signal?: AbortSignal): Promise<BifrostModel[]> {
+export async function fetchModels(
+  connection: BifrostConnection,
+  signal?: AbortSignal,
+  extraHeaders: Record<string, string> = {},
+): Promise<BifrostModel[]> {
   const models: BifrostModel[] = [];
   let pageToken: string | undefined;
 
@@ -33,7 +37,7 @@ export async function fetchModels(connection: BifrostConnection, signal?: AbortS
     }
 
     const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${connection.apiKey}` },
+      headers: { ...extraHeaders, Authorization: `Bearer ${connection.apiKey}` },
       signal,
     });
 

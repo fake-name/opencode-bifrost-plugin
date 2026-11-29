@@ -25,6 +25,16 @@ describe("fetchModels", () => {
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer secret-key");
   });
 
+  it("sends extra headers alongside the bearer token, without letting them replace it", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchModels(connection, undefined, { "x-bf-eh-zdr": "true", Authorization: "Bearer spoofed" });
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.headers).toEqual({ "x-bf-eh-zdr": "true", Authorization: "Bearer secret-key" });
+  });
+
   it("follows pagination via next_page_token", async () => {
     const fetchMock = vi
       .fn()

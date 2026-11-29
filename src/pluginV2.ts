@@ -4,7 +4,9 @@ import { getConnection } from "./connection.js";
 import { Datasheet } from "./datasheet.js";
 import { resolveModels } from "./modelMapping.js";
 import { toModelInfo } from "./modelMappingV2.js";
+import { zdrFromOptions, zdrHeaders } from "./requestHeaders.js";
 import type { BifrostPluginOptions } from "./types.js";
+import { isZdrEnabled, registerZdrToggle } from "./zdrToggle.js";
 
 const DISCOVERY_TIMEOUT_MS = 30_000;
 
@@ -34,9 +36,13 @@ export function createBifrostSetup(datasheet: Datasheet = new Datasheet()): Plug
       return;
     }
 
+    // The `zdr` option is only the starting value; `/zdr` can change it at runtime (see zdrToggle.ts).
+    const zdrDefault = zdrFromOptions(options);
+    const headers = zdrHeaders(await isZdrEnabled(ctx.storage, zdrDefault));
+
     let models;
     try {
-      models = await fetchModels(connection, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS));
+      models = await fetchModels(connection, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS), headers);
     } catch (err) {
       console.error(`[bifrost] failed to discover models: ${err instanceof Error ? err.message : String(err)}`);
       return;
@@ -60,10 +66,14 @@ export function createBifrostSetup(datasheet: Datasheet = new Datasheet()): Plug
           settings: {
             baseURL: `${connection.baseUrl}/v1`,
             apiKey: connection.apiKey,
+            // No static ZDR header here: it's added per request by the `model.request` hook so
+            // that `/zdr` takes effect immediately.
           },
         },
         models: mapped,
       });
     });
+
+    await registerZdrToggle(ctx, PROVIDER_ID, zdrDefault);
   };
 }

@@ -17,10 +17,10 @@ type Added = Parameters<Parameters<Plugin.Context["provider"]["transform"]>[0]>[
   : never;
 
 /**
- * Stands in for the v2 plugin context, recording what the setup contributes. Only the two members
- * the setup actually touches are implemented; everything else would fail loudly if it were used.
+ * Stands in for the v2 plugin context, recording what the setup contributes. Only the members the
+ * setup actually touches are implemented; everything else would fail loudly if it were used.
  */
-function fakeContext(options: Record<string, unknown> = {}) {
+function fakeContext(options: Record<string, unknown> = {}, initialStorage: Record<string, unknown> = {}) {
   const added: Added[] = [];
   const transform = vi.fn(async (callback: (editor: any) => void) => {
     callback({
@@ -33,13 +33,54 @@ function fakeContext(options: Record<string, unknown> = {}) {
     });
     return { dispose: async () => {} };
   });
-  const ctx = { options, provider: { transform } } as unknown as Plugin.Context;
-  return { ctx, added, transform };
+  const store = new Map<string, unknown>(Object.entries(initialStorage));
+  const storage = {
+    get: vi.fn(async (key: string) => store.get(key)),
+    set: vi.fn(async (key: string, value: unknown) => void store.set(key, value)),
+  };
+  const hooks: { name: string; callback: (event: any) => Promise<void> | void; options?: unknown }[] = [];
+  const hook = vi.fn(async (name: string, callback: (event: any) => Promise<void> | void, hookOptions?: unknown) => {
+    hooks.push({ name, callback, options: hookOptions });
+    return { dispose: async () => {} };
+  });
+  const commands: { name: string; execute: (input: any) => Promise<void> }[] = [];
+  const commandTransform = vi.fn(async (callback: (editor: any) => void) => {
+    callback({ add: (definition: (typeof commands)[number]) => commands.push(definition) });
+    return { dispose: async () => {} };
+  });
+  const synthetic = vi.fn(async (_input: { sessionID: string; text: string; resume?: boolean }) => ({}));
+  const ctx = {
+    options,
+    provider: { transform },
+    storage,
+    session: { hook, synthetic },
+    command: { transform: commandTransform },
+  } as unknown as Plugin.Context;
+
+  /** Runs the registered `model.request` hooks the way opencode would, returning the headers sent. */
+  async function modelRequestHeaders() {
+    const event = { headers: {} as Record<string, string> };
+    for (const registered of hooks.filter((h) => h.name === "model.request")) {
+      await registered.callback(event);
+    }
+    return event.headers;
+  }
+
+  /** Runs `/zdr <args>` and returns the message it posted back to the session. */
+  async function runZdr(args: string) {
+    const command = commands.find((c) => c.name === "zdr");
+    if (!command) throw new Error("/zdr was not registered");
+    synthetic.mockClear();
+    await command.execute({ sessionID: "ses_1", prompt: { text: args }, delivery: "steer" });
+    return synthetic.mock.calls[0][0];
+  }
+
+  return { ctx, added, transform, store, hooks, commands, modelRequestHeaders, runZdr };
 }
 
-async function runSetup(options?: Record<string, unknown>) {
+async function runSetup(options?: Record<string, unknown>, initialStorage?: Record<string, unknown>) {
   const cacheDir = await mkdtemp(path.join(os.tmpdir(), "bifrost-plugin-v2-test-"));
-  const fake = fakeContext(options);
+  const fake = fakeContext(options, initialStorage);
   await createBifrostSetup(new Datasheet(cacheDir))(fake.ctx);
   return fake;
 }
@@ -174,5 +215,125 @@ describe("BifrostPlugin v2 setup", () => {
     const { added } = await runSetup({ contextSizeOverrides: { ollama: 16384 } });
 
     expect(added[0].models[0].limit.context).toBe(16384);
+  });
+
+  describe("ZDR", () => {
+    beforeEach(() => {
+      process.env.BIFROST_BASE_URL = "https://bifrost.example.com";
+      process.env.BIFROST_API_KEY = "virtual-key";
+    });
+
+    function stubModels() {
+      const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: "openai/gpt-4o" }] }));
+      vi.stubGlobal("fetch", fetchMock);
+      return fetchMock;
+    }
+
+    it("sends the header on discovery and inference when the zdr option is enabled", async () => {
+      const fetchMock = stubModels();
+
+      const fake = await runSetup({ zdr: true });
+
+      expect(fetchMock.mock.calls[0][1].headers["x-bf-eh-zdr"]).toBe("true");
+      expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
+    });
+
+    it("sends no header by default", async () => {
+      const fetchMock = stubModels();
+
+      const fake = await runSetup();
+
+      expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty("x-bf-eh-zdr");
+      expect(await fake.modelRequestHeaders()).toEqual({});
+    });
+
+    it("adds the header per request rather than as a static provider setting", async () => {
+      stubModels();
+
+      const fake = await runSetup({ zdr: true });
+
+      expect(fake.added[0].info.settings).not.toHaveProperty("headers");
+    });
+
+    it("scopes the request hook to the bifrost provider", async () => {
+      stubModels();
+
+      const fake = await runSetup();
+
+      expect(fake.hooks).toHaveLength(1);
+      expect(fake.hooks[0]).toMatchObject({ name: "model.request", options: { providerID: "bifrost" } });
+    });
+
+    it("turns the header on and off with /zdr without re-running setup", async () => {
+      stubModels();
+      const fake = await runSetup();
+
+      const on = await fake.runZdr("on");
+      expect(on).toMatchObject({ sessionID: "ses_1", resume: false });
+      expect(on.text).toContain("ON");
+      expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
+
+      const off = await fake.runZdr("off");
+      expect(off.text).toContain("OFF");
+      expect(await fake.modelRequestHeaders()).toEqual({});
+    });
+
+    it("toggles with a bare /zdr", async () => {
+      stubModels();
+      const fake = await runSetup();
+
+      await fake.runZdr("");
+      expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
+      await fake.runZdr("");
+      expect(await fake.modelRequestHeaders()).toEqual({});
+    });
+
+    it("saves the /zdr choice so it outlives the config default", async () => {
+      stubModels();
+      const fake = await runSetup({ zdr: true });
+
+      await fake.runZdr("off");
+
+      expect(fake.store.get("zdr")).toBe(false);
+      expect(await fake.modelRequestHeaders()).toEqual({});
+    });
+
+    it("uses a previously saved /zdr choice on the next load, including for discovery", async () => {
+      const fetchMock = stubModels();
+
+      const fake = await runSetup({ zdr: false }, { zdr: true });
+
+      expect(fetchMock.mock.calls[0][1].headers["x-bf-eh-zdr"]).toBe("true");
+      expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
+    });
+
+    it("reports status without changing the setting", async () => {
+      stubModels();
+      const fake = await runSetup({ zdr: true });
+
+      const status = await fake.runZdr("status");
+
+      expect(status.text).toContain("ON");
+      expect(fake.store.has("zdr")).toBe(false);
+    });
+
+    it("rejects an unknown argument without changing the setting", async () => {
+      stubModels();
+      const fake = await runSetup();
+
+      const reply = await fake.runZdr("maybe");
+
+      expect(reply.text).toContain("Usage");
+      expect(fake.store.has("zdr")).toBe(false);
+    });
+
+    it("does not register /zdr when the provider isn't registered", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ data: [] })));
+
+      const fake = await runSetup({ zdr: true });
+
+      expect(fake.commands).toHaveLength(0);
+      expect(fake.hooks).toHaveLength(0);
+    });
   });
 });
