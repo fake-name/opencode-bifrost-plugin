@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { isZdrEnabled, parseZdrAction, runZdrCommand } from "../src/zdrToggle.js";
+import { getZdrState, isZdrEnabled, setZdrState } from "../src/zdrToggle.js";
 
 function memoryStorage(initial: Record<string, unknown> = {}) {
   const store = new Map<string, unknown>(Object.entries(initial));
@@ -10,41 +10,14 @@ function memoryStorage(initial: Record<string, unknown> = {}) {
   };
 }
 
-describe("parseZdrAction", () => {
-  it.each([
-    ["", "toggle"],
-    ["   ", "toggle"],
-    ["toggle", "toggle"],
-    ["on", "on"],
-    ["ON", "on"],
-    ["enable", "on"],
-    ["off", "off"],
-    ["disable", "off"],
-    ["status", "status"],
-    ["/zdr on", "on"],
-    ["zdr off", "off"],
-    ["/zdr", "toggle"],
-  ])("parses %j as %s", (text, expected) => {
-    expect(parseZdrAction(text)).toBe(expected);
-  });
-
-  it("treats a missing argument as toggle", () => {
-    expect(parseZdrAction(undefined)).toBe("toggle");
-  });
-
-  it.each(["maybe", "on off", "1"])("rejects %j", (text) => {
-    expect(parseZdrAction(text)).toBeUndefined();
-  });
-});
-
-describe("isZdrEnabled", () => {
+describe("getZdrState", () => {
   it("falls back to the config default when nothing is saved", async () => {
-    expect(await isZdrEnabled(memoryStorage(), true)).toBe(true);
-    expect(await isZdrEnabled(memoryStorage(), false)).toBe(false);
+    expect(await getZdrState(memoryStorage(), true)).toEqual({ enabled: true, source: "config" });
+    expect(await getZdrState(memoryStorage(), false)).toEqual({ enabled: false, source: "config" });
   });
 
   it("prefers a saved choice over the config default", async () => {
-    expect(await isZdrEnabled(memoryStorage({ zdr: false }), true)).toBe(false);
+    expect(await getZdrState(memoryStorage({ zdr: false }), true)).toEqual({ enabled: false, source: "saved" });
   });
 
   it("ignores a saved value that isn't a boolean", async () => {
@@ -60,10 +33,11 @@ describe("isZdrEnabled", () => {
   });
 });
 
-describe("runZdrCommand", () => {
-  it("reminds that routing rules are needed when turning ZDR on", async () => {
-    const text = await runZdrCommand(memoryStorage(), false, "on");
-    expect(text).toContain("x-bf-eh-zdr");
-    expect(text).toContain("routing rules");
+describe("setZdrState", () => {
+  it("saves the choice and reports it as saved", async () => {
+    const storage = memoryStorage();
+
+    expect(await setZdrState(storage, true)).toEqual({ enabled: true, source: "saved" });
+    expect(storage.store.get("zdr")).toBe(true);
   });
 });

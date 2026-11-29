@@ -43,18 +43,18 @@ function fakeContext(options: Record<string, unknown> = {}, initialStorage: Reco
     hooks.push({ name, callback, options: hookOptions });
     return { dispose: async () => {} };
   });
-  const commands: { name: string; execute: (input: any) => Promise<void> }[] = [];
-  const commandTransform = vi.fn(async (callback: (editor: any) => void) => {
-    callback({ add: (definition: (typeof commands)[number]) => commands.push(definition) });
-    return { dispose: async () => {} };
+  const rpcHandlers: Record<string, (input: any, context?: any) => Promise<any>> = {};
+  const emitted: { name: string; data: unknown }[] = [];
+  const rpcRegister = vi.fn(async (_definition: unknown, handlers: typeof rpcHandlers) => {
+    Object.assign(rpcHandlers, handlers);
+    return { dispose: async () => {}, events: { emit: async (name: string, data: unknown) => void emitted.push({ name, data }) } };
   });
-  const synthetic = vi.fn(async (_input: { sessionID: string; text: string; resume?: boolean }) => ({}));
   const ctx = {
     options,
     provider: { transform },
     storage,
-    session: { hook, synthetic },
-    command: { transform: commandTransform },
+    session: { hook },
+    rpc: { register: rpcRegister },
   } as unknown as Plugin.Context;
 
   /** Runs the registered `model.request` hooks the way opencode would, returning the headers sent. */
@@ -66,16 +66,14 @@ function fakeContext(options: Record<string, unknown> = {}, initialStorage: Reco
     return event.headers;
   }
 
-  /** Runs `/zdr <args>` and returns the message it posted back to the session. */
-  async function runZdr(args: string) {
-    const command = commands.find((c) => c.name === "zdr");
-    if (!command) throw new Error("/zdr was not registered");
-    synthetic.mockClear();
-    await command.execute({ sessionID: "ses_1", prompt: { text: args }, delivery: "steer" });
-    return synthetic.mock.calls[0][0];
+  /** Calls one of the plugin's RPC methods the way the TUI part would. */
+  async function callRpc(method: string, input: unknown = {}) {
+    const handler = rpcHandlers[method];
+    if (!handler) throw new Error(`RPC method ${method} was not registered`);
+    return handler(input, { signal: new AbortController().signal });
   }
 
-  return { ctx, added, transform, store, hooks, commands, modelRequestHeaders, runZdr };
+  return { ctx, added, transform, store, hooks, rpcRegister, emitted, modelRequestHeaders, callRpc };
 }
 
 async function runSetup(options?: Record<string, unknown>, initialStorage?: Record<string, unknown>) {
@@ -264,41 +262,46 @@ describe("BifrostPlugin v2 setup", () => {
       expect(fake.hooks[0]).toMatchObject({ name: "model.request", options: { providerID: "bifrost" } });
     });
 
-    it("turns the header on and off with /zdr without re-running setup", async () => {
+    it("turns the header on and off over RPC without re-running setup", async () => {
       stubModels();
       const fake = await runSetup();
 
-      const on = await fake.runZdr("on");
-      expect(on).toMatchObject({ sessionID: "ses_1", resume: false });
-      expect(on.text).toContain("ON");
+      expect(await fake.callRpc("zdrSet", { enabled: true })).toEqual({ enabled: true, source: "saved" });
       expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
 
-      const off = await fake.runZdr("off");
-      expect(off.text).toContain("OFF");
+      expect(await fake.callRpc("zdrSet", { enabled: false })).toEqual({ enabled: false, source: "saved" });
       expect(await fake.modelRequestHeaders()).toEqual({});
     });
 
-    it("toggles with a bare /zdr", async () => {
-      stubModels();
-      const fake = await runSetup();
-
-      await fake.runZdr("");
-      expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
-      await fake.runZdr("");
-      expect(await fake.modelRequestHeaders()).toEqual({});
-    });
-
-    it("saves the /zdr choice so it outlives the config default", async () => {
+    it("reports the config default until a choice is saved", async () => {
       stubModels();
       const fake = await runSetup({ zdr: true });
 
-      await fake.runZdr("off");
+      expect(await fake.callRpc("zdrGet")).toEqual({ enabled: true, source: "config" });
+      expect(fake.store.has("zdr")).toBe(false);
+    });
+
+    it("saves the choice so it outlives the config default", async () => {
+      stubModels();
+      const fake = await runSetup({ zdr: true });
+
+      await fake.callRpc("zdrSet", { enabled: false });
 
       expect(fake.store.get("zdr")).toBe(false);
+      expect(await fake.callRpc("zdrGet")).toEqual({ enabled: false, source: "saved" });
       expect(await fake.modelRequestHeaders()).toEqual({});
     });
 
-    it("uses a previously saved /zdr choice on the next load, including for discovery", async () => {
+    it("announces each change so every open TUI can update its footer", async () => {
+      stubModels();
+      const fake = await runSetup();
+
+      await fake.callRpc("zdrSet", { enabled: true });
+
+      expect(fake.emitted).toEqual([{ name: "zdrChanged", data: { enabled: true, source: "saved" } }]);
+    });
+
+    it("uses a previously saved choice on the next load, including for discovery", async () => {
       const fetchMock = stubModels();
 
       const fake = await runSetup({ zdr: false }, { zdr: true });
@@ -307,32 +310,12 @@ describe("BifrostPlugin v2 setup", () => {
       expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
     });
 
-    it("reports status without changing the setting", async () => {
-      stubModels();
-      const fake = await runSetup({ zdr: true });
-
-      const status = await fake.runZdr("status");
-
-      expect(status.text).toContain("ON");
-      expect(fake.store.has("zdr")).toBe(false);
-    });
-
-    it("rejects an unknown argument without changing the setting", async () => {
-      stubModels();
-      const fake = await runSetup();
-
-      const reply = await fake.runZdr("maybe");
-
-      expect(reply.text).toContain("Usage");
-      expect(fake.store.has("zdr")).toBe(false);
-    });
-
-    it("does not register /zdr when the provider isn't registered", async () => {
+    it("registers neither the hook nor the RPC when the provider isn't registered", async () => {
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ data: [] })));
 
       const fake = await runSetup({ zdr: true });
 
-      expect(fake.commands).toHaveLength(0);
+      expect(fake.rpcRegister).not.toHaveBeenCalled();
       expect(fake.hooks).toHaveLength(0);
     });
   });

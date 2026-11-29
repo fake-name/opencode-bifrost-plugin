@@ -50,6 +50,9 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Type-check TUI part
+        run: npm run typecheck:tui
+
       - name: Test
         run: npm test
 

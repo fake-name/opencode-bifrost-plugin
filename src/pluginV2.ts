@@ -6,7 +6,7 @@ import { resolveModels } from "./modelMapping.js";
 import { toModelInfo } from "./modelMappingV2.js";
 import { zdrFromOptions, zdrHeaders } from "./requestHeaders.js";
 import type { BifrostPluginOptions } from "./types.js";
-import { isZdrEnabled, registerZdrToggle } from "./zdrToggle.js";
+import { isZdrEnabled, registerZdr } from "./zdrToggle.js";
 
 const DISCOVERY_TIMEOUT_MS = 30_000;
 
@@ -36,7 +36,7 @@ export function createBifrostSetup(datasheet: Datasheet = new Datasheet()): Plug
       return;
     }
 
-    // The `zdr` option is only the starting value; `/zdr` can change it at runtime (see zdrToggle.ts).
+    // The `zdr` option is only the starting value; the TUI's `/zdr` can change it at runtime.
     const zdrDefault = zdrFromOptions(options);
     const headers = zdrHeaders(await isZdrEnabled(ctx.storage, zdrDefault));
 
@@ -74,6 +74,6 @@ export function createBifrostSetup(datasheet: Datasheet = new Datasheet()): Plug
       });
     });
 
-    await registerZdrToggle(ctx, PROVIDER_ID, zdrDefault);
+    await registerZdr(ctx, PROVIDER_ID, zdrDefault);
   };
 }

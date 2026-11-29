@@ -2,7 +2,7 @@
   "name": "opencode-bifrost-plugin",
   "displayName": "Bifrost opencode Plugin",
   "description": "opencode LLM provider for a self-hosted Bifrost gateway, with automatic model and context-size discovery.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "Yeti47",
   "license": "MIT",
   "type": "module",
@@ -12,8 +12,16 @@
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./tui": "./src/tui.tsx"
+  },
   "files": [
-    "dist"
+    "dist",
+    "src/tui.tsx"
   ],
   "engines": {
     "node": ">=18"
@@ -30,7 +38,8 @@
     "watch": "tsc -watch -p .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "typecheck:tui": "tsc -p tsconfig.tui.json"
   },
   "dependencies": {
     "@opencode/plugin": "2.0.5"
