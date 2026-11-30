@@ -39,6 +39,14 @@ export interface BifrostPluginOptions {
   contextSizeOverrides?: Record<string, number>;
 
   /**
+   * Sets whether a model accepts image input, overriding everything the plugin would otherwise
+   * work out from Bifrost and the public datasheet. Keys can be an exact model id (e.g.
+   * "ollama/gemma4:31b") or a provider prefix (e.g. "ollama"); an exact id wins over its prefix.
+   * `true` lets opencode send images to the model, `false` stops it.
+   */
+  visionOverrides?: Record<string, boolean>;
+
+  /**
    * Fallback for the Bifrost gateway's base URL, used only when `BIFROST_BASE_URL` isn't set.
    * Env vars remain the recommended way to configure this, since `opencode.json` is often
    * committed to source control.

@@ -12,6 +12,15 @@ describe("slugifyModelId", () => {
   });
 
   it("lowercases mixed-case ids", () => {
-    expect(slugifyModelId("ollama/Llama3.1")).toBe("llama3.1");
+    expect(slugifyModelId("ollama/Llama3")).toBe("llama3");
+  });
+
+  it("treats dots and dashes as the same", () => {
+    expect(slugifyModelId("openrouter/anthropic/claude-sonnet-5.5")).toBe(slugifyModelId("anthropic/claude-sonnet-5-5"));
+  });
+
+  it("drops trailing asterisks", () => {
+    expect(slugifyModelId("adesso ai hub/claude-opus-5-5*")).toBe("claude-opus-5-5");
+    expect(slugifyModelId("a/model**")).toBe("model");
   });
 });

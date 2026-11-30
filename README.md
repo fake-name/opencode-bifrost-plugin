@@ -79,6 +79,26 @@ To set overrides, pass them as plugin options in `opencode.json`:
 
 On opencode v1, use the array form (`["opencode-bifrost-plugin", { "contextSizeOverrides": { ... } }]`).
 
+## Image input (vision)
+
+opencode only sends image attachments to models it believes accept them, so the plugin has to say which do. Like context size, Bifrost only reports this (`architecture.input_modalities`) for some providers, so the plugin resolves it in this order:
+
+1. **A `visionOverrides` plugin option**: `true` or `false`, keyed by exact model id (e.g. `"ollama/gemma4:31b"`) or provider prefix (e.g. `"ollama"`). An exact id wins over its prefix. Unlike `contextSizeOverrides`, this wins over everything below, so it can also turn vision off for a deployment that can't take images.
+2. **Bifrost's own metadata**.
+3. **Another provider in the same Bifrost instance** serving the same base model, e.g. `anthropic/claude-sonnet-5` borrows what `openrouter/anthropic/claude-sonnet-5` reports.
+4. **Bifrost's public model registry**, via its `supports_vision` flag.
+5. **Text-only** if none of the above know the model.
+
+Model names are matched case-insensitively, with `.` and `-` treated as the same and a trailing `*` ignored, so `claude-sonnet-5.5` and `claude-sonnet-5-5*` count as the same model. Names that differ in other ways, such as `gemma4:31b` versus `gemma-4-31b`, don't match; use `visionOverrides` for those:
+
+```json
+{
+  "plugins": [
+    { "package": "opencode-bifrost-plugin", "options": { "visionOverrides": { "ollama/gemma4:31b": true } } }
+  ]
+}
+```
+
 ## Zero data retention (ZDR) routing
 
 The plugin can send an `x-bf-eh-zdr: true` header with every request it makes to Bifrost. That covers both model discovery and every chat/inference request opencode sends through the `bifrost` provider. It's off by default.

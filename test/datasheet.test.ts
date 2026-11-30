@@ -46,6 +46,47 @@ describe("Datasheet", () => {
     expect(await datasheet.lookup("c/model-x")).toBe(32768);
   });
 
+  it("indexes supports_vision, true if any duplicate slug says so", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          "a/model-x": { mode: "chat", supports_vision: false },
+          "b/model-x": { mode: "chat", max_input_tokens: 4096, supports_vision: true },
+          "a/model-y": { mode: "chat", max_input_tokens: 4096, supports_vision: false },
+          "a/model-z": { mode: "chat", max_input_tokens: 4096 },
+          "a/image-gen": { mode: "image_generation", supports_vision: true },
+        }),
+      ),
+    );
+
+    const datasheet = new Datasheet(await tmpCacheDir());
+
+    expect(await datasheet.lookupVision("c/model-x")).toBe(true);
+    expect(await datasheet.lookupVision("model-y")).toBe(false);
+    expect(await datasheet.lookupVision("model-z")).toBeUndefined();
+    expect(await datasheet.lookupVision("image-gen")).toBeUndefined();
+  });
+
+  it("refetches a recent disk cache written by an older index version", async () => {
+    const dir = await tmpCacheDir();
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(
+      path.join(dir, "datasheet-index.json"),
+      JSON.stringify({ fetchedAt: Date.now(), entries: { "model-x": 4096 } }),
+    );
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ "a/model-x": { mode: "chat", max_input_tokens: 8192, supports_vision: true } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const datasheet = new Datasheet(dir);
+
+    expect(await datasheet.lookupVision("model-x")).toBe(true);
+    expect(await datasheet.lookup("model-x")).toBe(8192);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("caches in memory and does not refetch for a second lookup", async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ "a/model-x": { mode: "chat", max_input_tokens: 4096 } }));
     vi.stubGlobal("fetch", fetchMock);

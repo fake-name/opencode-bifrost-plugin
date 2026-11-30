@@ -44,7 +44,7 @@ export function createBifrostPlugin(datasheet: Datasheet = new Datasheet()): Plu
       }
 
       const overrides = pluginOptions?.contextSizeOverrides ?? {};
-      const mapped = await toProviderModels(models, overrides, datasheet);
+      const mapped = await toProviderModels(models, overrides, datasheet, pluginOptions?.visionOverrides ?? {});
 
       cfg.provider ??= {};
       cfg.provider.bifrost = {

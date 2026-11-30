@@ -215,6 +215,16 @@ describe("BifrostPlugin v2 setup", () => {
     expect(added[0].models[0].limit.context).toBe(16384);
   });
 
+  it("passes visionOverrides from plugin options through to the mapped models", async () => {
+    process.env.BIFROST_BASE_URL = "https://bifrost.example.com";
+    process.env.BIFROST_API_KEY = "virtual-key";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: "ollama/gemma4:31b" }] })));
+
+    const { added } = await runSetup({ visionOverrides: { ollama: true } });
+
+    expect(added[0].models[0].capabilities.input).toEqual(["text", "image"]);
+  });
+
   describe("ZDR", () => {
     beforeEach(() => {
       process.env.BIFROST_BASE_URL = "https://bifrost.example.com";

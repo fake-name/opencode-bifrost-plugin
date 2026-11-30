@@ -52,7 +52,12 @@ export function createBifrostSetup(datasheet: Datasheet = new Datasheet()): Plug
       return;
     }
 
-    const resolved = await resolveModels(models, options?.contextSizeOverrides ?? {}, datasheet);
+    const resolved = await resolveModels(
+      models,
+      options?.contextSizeOverrides ?? {},
+      datasheet,
+      options?.visionOverrides ?? {},
+    );
     const providerID = Provider.ID.make(PROVIDER_ID);
     const mapped = resolved.map((model) => toModelInfo(providerID, model));
 
