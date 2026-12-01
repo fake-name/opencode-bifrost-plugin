@@ -2,6 +2,7 @@ import { fetchModels } from "./bifrostClient.js";
 import { getConnection } from "./connection.js";
 import { Datasheet } from "./datasheet.js";
 import { toProviderModels } from "./modelMapping.js";
+import { getRequestHeaders } from "./requestHeaders.js";
 const DISCOVERY_TIMEOUT_MS = 30_000;
 /**
  * Registers Bifrost as an opencode provider, discovering its models (and their context sizes)
@@ -34,9 +35,10 @@ export function createBifrostPlugin(datasheet = new Datasheet()) {
                 log("warn", "not configured: set a valid HTTP(S) baseUrl (or baseURL) and apiKey in plugin options, or BIFROST_BASE_URL and BIFROST_API_KEY.");
                 return;
             }
+            const headers = getRequestHeaders(pluginOptions);
             let models;
             try {
-                models = await fetchModels(connection, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS));
+                models = await fetchModels(connection, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS), headers);
             }
             catch (err) {
                 const message = (err instanceof Error ? err.message : String(err)).replaceAll(connection.apiKey, "[redacted]");
@@ -48,7 +50,7 @@ export function createBifrostPlugin(datasheet = new Datasheet()) {
                 return;
             }
             const overrides = pluginOptions?.contextSizeOverrides ?? {};
-            const mapped = await toProviderModels(models, overrides, datasheet);
+            const mapped = await toProviderModels(models, overrides, datasheet, pluginOptions?.visionOverrides ?? {});
             cfg.provider ??= {};
             cfg.provider.bifrost = {
                 name: "Bifrost",
@@ -56,6 +58,8 @@ export function createBifrostPlugin(datasheet = new Datasheet()) {
                 options: {
                     baseURL: `${connection.baseUrl}/v1`,
                     apiKey: connection.apiKey,
+                    // @ai-sdk/openai-compatible sends these on every inference request.
+                    ...(Object.keys(headers).length > 0 && { headers }),
                 },
                 models: mapped,
             };

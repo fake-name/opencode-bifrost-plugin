@@ -223,4 +223,48 @@ describe("BifrostPlugin config hook", () => {
 
     expect(cfg.provider.bifrost.models["ollama/llama3.1"].limit.context).toBe(16384);
   });
+
+  it("passes visionOverrides from plugin options through to the mapped models", async () => {
+    process.env.BIFROST_BASE_URL = "https://bifrost.example.com";
+    process.env.BIFROST_API_KEY = "virtual-key";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: "ollama/gemma4:31b" }] })));
+
+    const hooks = await testPlugin({ visionOverrides: { "ollama/gemma4:31b": true } });
+    const cfg: Record<string, any> = {};
+    await hooks.config?.(cfg as any);
+
+    expect(cfg.provider.bifrost.models["ollama/gemma4:31b"].attachment).toBe(true);
+  });
+
+  it("sends the ZDR header on discovery and inference when zdr is enabled", async () => {
+    process.env.BIFROST_BASE_URL = "https://bifrost.example.com";
+    process.env.BIFROST_API_KEY = "virtual-key";
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: "openai/gpt-4o" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const hooks = await testPlugin({ zdr: true });
+    const cfg: Record<string, any> = {};
+    await hooks.config?.(cfg as any);
+
+    expect(fetchMock.mock.calls[0][1].headers["x-bf-eh-zdr"]).toBe("true");
+    expect(cfg.provider.bifrost.options).toEqual({
+      baseURL: "https://bifrost.example.com/v1",
+      apiKey: "virtual-key",
+      headers: { "x-bf-eh-zdr": "true" },
+    });
+  });
+
+  it("does not send the ZDR header when zdr is not enabled", async () => {
+    process.env.BIFROST_BASE_URL = "https://bifrost.example.com";
+    process.env.BIFROST_API_KEY = "virtual-key";
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: "openai/gpt-4o" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const hooks = await testPlugin({ zdr: false });
+    const cfg: Record<string, any> = {};
+    await hooks.config?.(cfg as any);
+
+    expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty("x-bf-eh-zdr");
+    expect(cfg.provider.bifrost.options).not.toHaveProperty("headers");
+  });
 });

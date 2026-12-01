@@ -8,15 +8,32 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 30_000;
 const INLINE_WAIT_MS = 8_000;
 
+/**
+ * Bumped whenever what an index holds or how its keys are derived changes, so caches written by an
+ * older plugin version are refetched rather than read with mismatched keys.
+ * 2: indexes `supports_vision`; slugs treat "." as "-" and drop trailing "*".
+ */
+const INDEX_VERSION = 2;
+
 interface DatasheetIndex {
+  /** Absent from caches written before versioning, which count as version 1. */
+  version?: number;
   fetchedAt: number;
   /** Lowercased last path segment of a model id -> best-known max input tokens. */
   entries: Record<string, number>;
+  /** Lowercased last path segment of a model id -> whether it accepts image input. */
+  vision?: Record<string, boolean>;
 }
 
 interface RawDatasheetEntry {
   mode?: string;
   max_input_tokens?: number;
+  supports_vision?: boolean | null;
+}
+
+/** A cache from an older index version is stale even if recent, so it gets refetched. */
+function isFresh(index: DatasheetIndex): boolean {
+  return index.version === INDEX_VERSION && Date.now() - index.fetchedAt < CACHE_TTL_MS;
 }
 
 function defaultCacheDir(): string {
@@ -55,8 +72,17 @@ export class Datasheet {
     return index?.entries[slugifyModelId(modelId)];
   }
 
+  /**
+   * Whether the registry says this model accepts image input, matched by base model name like
+   * `lookup`. `undefined` when the registry doesn't say either way.
+   */
+  async lookupVision(modelId: string): Promise<boolean | undefined> {
+    const index = await this.getIndexWithBoundedWait();
+    return index?.vision?.[slugifyModelId(modelId)];
+  }
+
   private async getIndexWithBoundedWait(): Promise<DatasheetIndex | undefined> {
-    if (this.memoryIndex && Date.now() - this.memoryIndex.fetchedAt < CACHE_TTL_MS) {
+    if (this.memoryIndex && isFresh(this.memoryIndex)) {
       return this.memoryIndex;
     }
 
@@ -77,7 +103,7 @@ export class Datasheet {
 
   private async refresh(): Promise<DatasheetIndex | undefined> {
     const cached = this.memoryIndex ?? (await this.loadDiskCache());
-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    if (cached && isFresh(cached)) {
       this.memoryIndex = cached;
       return cached;
     }
@@ -104,15 +130,23 @@ export class Datasheet {
     const raw = (await res.json()) as Record<string, RawDatasheetEntry>;
 
     const entries: Record<string, number> = {};
+    const vision: Record<string, boolean> = {};
     for (const [key, value] of Object.entries(raw)) {
-      if (value.mode !== "chat" || !value.max_input_tokens) {
+      if (value.mode !== "chat") {
         continue;
       }
       const slug = slugifyModelId(key);
-      entries[slug] = Math.max(entries[slug] ?? 0, value.max_input_tokens);
+      if (value.max_input_tokens) {
+        entries[slug] = Math.max(entries[slug] ?? 0, value.max_input_tokens);
+      }
+      // The same base model is often listed under several hosts; any one of them saying it takes
+      // images is enough, since the model itself can.
+      if (typeof value.supports_vision === "boolean") {
+        vision[slug] = (vision[slug] ?? false) || value.supports_vision;
+      }
     }
 
-    return { fetchedAt: Date.now(), entries };
+    return { version: INDEX_VERSION, fetchedAt: Date.now(), entries, vision };
   }
 
   private async loadDiskCache(): Promise<DatasheetIndex | undefined> {

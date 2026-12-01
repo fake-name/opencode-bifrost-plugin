@@ -16,6 +16,11 @@ export declare class Datasheet {
      * subsequent opencode session picks up the real value once the cache has warmed.
      */
     lookup(modelId: string): Promise<number | undefined>;
+    /**
+     * Whether the registry says this model accepts image input, matched by base model name like
+     * `lookup`. `undefined` when the registry doesn't say either way.
+     */
+    lookupVision(modelId: string): Promise<boolean | undefined>;
     private getIndexWithBoundedWait;
     private ensureRefreshing;
     private refresh;

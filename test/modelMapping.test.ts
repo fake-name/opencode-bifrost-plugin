@@ -1,10 +1,11 @@
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Datasheet } from "../src/datasheet.js";
 import {
   buildSiblingContextIndex,
+  buildSiblingVisionIndex,
   modelDisplayName,
   modelFamily,
   reasoningEfforts,
@@ -16,6 +17,10 @@ import type { BifrostModel } from "../src/types.js";
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status });
+}
 
 async function tmpDatasheet() {
   const dir = await mkdtemp(path.join(os.tmpdir(), "bifrost-mapping-test-"));
@@ -34,6 +39,10 @@ describe("modelFamily", () => {
 
 describe("reasoning effort discovery", () => {
   const allEfforts = ["low", "medium", "high", "xhigh", "max"];
+
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({})));
+  });
 
   it.each(["opus", "sonnet", "haiku"])("recognizes %s 5.5 across arbitrary project aliases", async (family) => {
     const ids = ["project-a", "another-project-123", "sonnet-in-project-name"].map(
@@ -212,6 +221,95 @@ describe("toProviderModel capabilities", () => {
     expect(result.modalities?.input).toEqual(["text", "image"]);
   });
 
+  it("borrows image input from a sibling provider that reports modalities", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
+    const models: BifrostModel[] = [
+      { id: "openrouter/anthropic/claude-sonnet-5", architecture: { input_modalities: ["text", "image"] } },
+      { id: "github-copilot/claude-sonnet-5", max_input_tokens: 1 },
+    ];
+    const result = await toProviderModel(
+      models[1],
+      {},
+      new Map(),
+      await tmpDatasheet(),
+      { sibling: buildSiblingVisionIndex(models) },
+    );
+    expect(result.attachment).toBe(true);
+    expect(result.modalities?.input).toEqual(["text", "image"]);
+  });
+
+  it("prefers a sibling saying text-only over the datasheet", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(jsonResponse({ "x/gpt-oss-20b": { mode: "chat", supports_vision: true } })),
+    );
+    const models: BifrostModel[] = [
+      { id: "openrouter/openai/gpt-oss-20b", architecture: { input_modalities: ["text"] } },
+      { id: "ollama/gpt-oss-20b", max_input_tokens: 1 },
+    ];
+    const result = await toProviderModel(
+      models[1],
+      {},
+      new Map(),
+      await tmpDatasheet(),
+      { sibling: buildSiblingVisionIndex(models) },
+    );
+    expect(result.attachment).toBe(false);
+  });
+
+  it("lets visionOverrides turn vision on, with an exact id winning over its provider prefix", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
+    const datasheet = await tmpDatasheet();
+    const overrides = { ollama: false, "ollama/gemma4:31b": true };
+    const gemma: BifrostModel = { id: "ollama/gemma4:31b", max_input_tokens: 1 };
+    const other: BifrostModel = { id: "ollama/qwen3", max_input_tokens: 1 };
+    expect((await toProviderModel(gemma, {}, new Map(), datasheet, { overrides })).attachment).toBe(true);
+    expect((await toProviderModel(other, {}, new Map(), datasheet, { overrides })).attachment).toBe(false);
+  });
+
+  it("lets visionOverrides turn vision off even when Bifrost reports image input", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
+    const model: BifrostModel = {
+      id: "openrouter/some/model",
+      max_input_tokens: 1,
+      architecture: { input_modalities: ["text", "image"] },
+    };
+    const result = await toProviderModel(model, {}, new Map(), await tmpDatasheet(), {
+      overrides: { "openrouter/some/model": false },
+    });
+    expect(result.attachment).toBe(false);
+  });
+
+  it("ignores visionOverrides values that aren't booleans", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
+    const model: BifrostModel = {
+      id: "a/model",
+      max_input_tokens: 1,
+      architecture: { input_modalities: ["text", "image"] },
+    };
+    const overrides = { "a/model": "false" } as unknown as Record<string, boolean>;
+    const result = await toProviderModel(model, {}, new Map(), await tmpDatasheet(), { overrides });
+    expect(result.attachment).toBe(true);
+  });
+
+  it("falls back to the datasheet's supports_vision when no provider reports modalities", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(jsonResponse({ "anthropic/claude-opus-5-5": { mode: "chat", supports_vision: true } })),
+    );
+    const model: BifrostModel = { id: "anthropic/claude-opus-5-5", max_input_tokens: 1 };
+    const result = await toProviderModel(model, {}, new Map(), await tmpDatasheet());
+    expect(result.attachment).toBe(true);
+  });
+
+  it("treats a model nothing knows about as text-only", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
+    const model: BifrostModel = { id: "custom/mystery-model", max_input_tokens: 1 };
+    const result = await toProviderModel(model, {}, new Map(), await tmpDatasheet());
+    expect(result.attachment).toBe(false);
+    expect(result.modalities?.input).toEqual(["text"]);
+  });
+
   it("names models as ProviderName: ModelName, ignoring Bifrost's own name", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
     const model: BifrostModel = {
@@ -232,6 +330,16 @@ describe("toProviderModel capabilities", () => {
 });
 
 describe("toProviderModels", () => {
+  it("resolves image input across providers in the same fetch", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
+    const models: BifrostModel[] = [
+      { id: "openrouter/moonshotai/kimi-k3", architecture: { input_modalities: ["text", "image"] } },
+      { id: "opencode-go/kimi-k3", max_input_tokens: 1 },
+    ];
+    const result = await toProviderModels(models, {}, await tmpDatasheet());
+    expect(result["opencode-go/kimi-k3"].attachment).toBe(true);
+  });
+
   it("maps every model and keys the result by model id", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
     const models: BifrostModel[] = [

@@ -3,6 +3,7 @@ import { fetchModels } from "./bifrostClient.js";
 import { getConnection } from "./connection.js";
 import { Datasheet } from "./datasheet.js";
 import { toProviderModels } from "./modelMapping.js";
+import { getRequestHeaders } from "./requestHeaders.js";
 import type { BifrostPluginOptions } from "./types.js";
 
 const DISCOVERY_TIMEOUT_MS = 30_000;
@@ -38,9 +39,11 @@ export function createBifrostPlugin(datasheet: Datasheet = new Datasheet()): Plu
         return;
       }
 
+      const headers = getRequestHeaders(pluginOptions);
+
       let models;
       try {
-        models = await fetchModels(connection, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS));
+        models = await fetchModels(connection, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS), headers);
       } catch (err) {
         const message = (err instanceof Error ? err.message : String(err)).replaceAll(connection.apiKey, "[redacted]");
         log("error", `failed to discover models: ${message}`);
@@ -53,7 +56,7 @@ export function createBifrostPlugin(datasheet: Datasheet = new Datasheet()): Plu
       }
 
       const overrides = pluginOptions?.contextSizeOverrides ?? {};
-      const mapped = await toProviderModels(models, overrides, datasheet);
+      const mapped = await toProviderModels(models, overrides, datasheet, pluginOptions?.visionOverrides ?? {});
 
       cfg.provider ??= {};
       cfg.provider.bifrost = {
@@ -62,6 +65,8 @@ export function createBifrostPlugin(datasheet: Datasheet = new Datasheet()): Plu
         options: {
           baseURL: `${connection.baseUrl}/v1`,
           apiKey: connection.apiKey,
+          // @ai-sdk/openai-compatible sends these on every inference request.
+          ...(Object.keys(headers).length > 0 && { headers }),
         },
         models: mapped,
       };

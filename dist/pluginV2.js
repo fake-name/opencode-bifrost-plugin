@@ -4,6 +4,8 @@ import { getConnection } from "./connection.js";
 import { Datasheet } from "./datasheet.js";
 import { resolveModels } from "./modelMapping.js";
 import { toModelInfo } from "./modelMappingV2.js";
+import { zdrFromOptions, zdrHeaders } from "./requestHeaders.js";
+import { isZdrEnabled, registerZdr } from "./zdrToggle.js";
 const DISCOVERY_TIMEOUT_MS = 30_000;
 export const PROVIDER_ID = "bifrost";
 /**
@@ -28,9 +30,12 @@ export function createBifrostSetup(datasheet = new Datasheet()) {
             // v2 has no context logger: let the host report setup errors without raw terminal output.
             throw new Error("[bifrost] not configured: set a valid HTTP(S) baseUrl (or baseURL) and apiKey in plugin options, or BIFROST_BASE_URL and BIFROST_API_KEY.");
         }
+        // The `zdr` option is only the starting value; the TUI's `/zdr` can change it at runtime.
+        const zdrDefault = zdrFromOptions(options);
+        const headers = zdrHeaders(await isZdrEnabled(ctx.storage, zdrDefault));
         let models;
         try {
-            models = await fetchModels(connection, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS));
+            models = await fetchModels(connection, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS), headers);
         }
         catch (err) {
             const message = (err instanceof Error ? err.message : String(err)).replaceAll(connection.apiKey, "[redacted]");
@@ -39,7 +44,7 @@ export function createBifrostSetup(datasheet = new Datasheet()) {
         if (models.length === 0) {
             throw new Error("[bifrost] discovery returned no models; check the virtual key's model access in Bifrost.");
         }
-        const resolved = await resolveModels(models, options?.contextSizeOverrides ?? {}, datasheet);
+        const resolved = await resolveModels(models, options?.contextSizeOverrides ?? {}, datasheet, options?.visionOverrides ?? {});
         const providerID = Provider.ID.make(PROVIDER_ID);
         const mapped = resolved.map((model) => toModelInfo(providerID, model));
         await ctx.provider.transform((editor) => {
@@ -52,11 +57,14 @@ export function createBifrostSetup(datasheet = new Datasheet()) {
                     settings: {
                         baseURL: `${connection.baseUrl}/v1`,
                         apiKey: connection.apiKey,
+                        // No static ZDR header here: it's added per request by the `model.request` hook so
+                        // that `/zdr` takes effect immediately.
                     },
                 },
                 models: mapped,
             });
         });
+        await registerZdr(ctx, PROVIDER_ID, zdrDefault);
     };
 }
 //# sourceMappingURL=pluginV2.js.map

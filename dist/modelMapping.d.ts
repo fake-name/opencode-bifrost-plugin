@@ -54,14 +54,28 @@ export declare function modelFamily(modelId: string): string;
 export declare function modelDisplayName(modelId: string): string;
 /** Maps each base model name to the best context size any provider in this fetch reported directly. */
 export declare function buildSiblingContextIndex(models: readonly BifrostModel[]): Map<string, SiblingContextEntry>;
+/**
+ * Maps each base model name to whether a provider in this fetch says it accepts images. Bifrost
+ * only reports `architecture.input_modalities` for some providers (e.g. its OpenRouter
+ * passthrough), so this lets e.g. "anthropic/claude-sonnet-5" borrow what
+ * "openrouter/anthropic/claude-sonnet-5" reports. Models without that metadata aren't indexed.
+ */
+export declare function buildSiblingVisionIndex(models: readonly BifrostModel[]): Map<string, boolean>;
+/** What `resolveModel` can draw on, besides the model itself and the datasheet, to decide on image input. */
+export interface VisionSources {
+    /** From `buildSiblingVisionIndex` over the same fetch. */
+    sibling?: Map<string, boolean>;
+    /** The `visionOverrides` plugin option, keyed by exact model id or provider prefix. */
+    overrides?: Record<string, boolean>;
+}
 /** Resolves one Bifrost model's context size and capabilities, independent of opencode's API version. */
-export declare function resolveModel(model: BifrostModel, overrides: Record<string, number>, siblingContext: Map<string, SiblingContextEntry>, datasheet: Datasheet): Promise<ResolvedModel>;
+export declare function resolveModel(model: BifrostModel, overrides: Record<string, number>, siblingContext: Map<string, SiblingContextEntry>, datasheet: Datasheet, vision?: VisionSources): Promise<ResolvedModel>;
 /** Resolves every discovered Bifrost model, cross-referencing context sizes across providers. */
-export declare function resolveModels(models: readonly BifrostModel[], overrides: Record<string, number>, datasheet: Datasheet): Promise<ResolvedModel[]>;
+export declare function resolveModels(models: readonly BifrostModel[], overrides: Record<string, number>, datasheet: Datasheet, visionOverrides?: Record<string, boolean>): Promise<ResolvedModel[]>;
 /** Converts a single Bifrost model into opencode v1's provider-config model shape. */
-export declare function toProviderModel(model: BifrostModel, overrides: Record<string, number>, siblingContext: Map<string, SiblingContextEntry>, datasheet: Datasheet): Promise<ProviderModelConfig>;
+export declare function toProviderModel(model: BifrostModel, overrides: Record<string, number>, siblingContext: Map<string, SiblingContextEntry>, datasheet: Datasheet, vision?: VisionSources): Promise<ProviderModelConfig>;
 /** Formats a resolved model for opencode v1's `provider.<id>.models.<id>` config. */
 export declare function toProviderModelConfig(resolved: ResolvedModel): ProviderModelConfig;
 /** Converts every discovered Bifrost model into opencode v1's `provider.bifrost.models` map. */
-export declare function toProviderModels(models: readonly BifrostModel[], overrides: Record<string, number>, datasheet: Datasheet): Promise<Record<string, ProviderModelConfig>>;
+export declare function toProviderModels(models: readonly BifrostModel[], overrides: Record<string, number>, datasheet: Datasheet, visionOverrides?: Record<string, boolean>): Promise<Record<string, ProviderModelConfig>>;
 export {};

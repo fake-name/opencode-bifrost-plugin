@@ -12,3 +12,4 @@ declare const _default: {
 export default _default;
 export { BifrostPlugin, createBifrostPlugin } from "./plugin.js";
 export { createBifrostSetup } from "./pluginV2.js";
+export { ZDR_HEADER } from "./requestHeaders.js";

@@ -16,7 +16,7 @@ async function safeText(res) {
 const MODELS_PAGE_SIZE = 200;
 const MODELS_HARD_CAP = 10_000;
 /** Fetches every model Bifrost knows about, across every provider it has configured, paginating as needed. */
-export async function fetchModels(connection, signal) {
+export async function fetchModels(connection, signal, extraHeaders = {}) {
     const models = [];
     let pageToken;
     do {
@@ -26,7 +26,7 @@ export async function fetchModels(connection, signal) {
             url.searchParams.set("page_token", pageToken);
         }
         const res = await fetch(url, {
-            headers: { Authorization: `Bearer ${connection.apiKey}` },
+            headers: { ...extraHeaders, Authorization: `Bearer ${connection.apiKey}` },
             signal,
         });
         if (!res.ok) {

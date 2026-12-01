@@ -17,10 +17,10 @@ type Added = Parameters<Parameters<Plugin.Context["provider"]["transform"]>[0]>[
   : never;
 
 /**
- * Stands in for the v2 plugin context, recording what the setup contributes. Only the two members
- * the setup actually touches are implemented; everything else would fail loudly if it were used.
+ * Stands in for the v2 plugin context, recording what the setup contributes. Only the members the
+ * setup actually touches are implemented; everything else would fail loudly if it were used.
  */
-function fakeContext(options: Record<string, unknown> = {}) {
+function fakeContext(options: Record<string, unknown> = {}, initialStorage: Record<string, unknown> = {}) {
   const added: Added[] = [];
   const transform = vi.fn(async (callback: (editor: any) => void) => {
     callback({
@@ -33,13 +33,52 @@ function fakeContext(options: Record<string, unknown> = {}) {
     });
     return { dispose: async () => {} };
   });
-  const ctx = { options, provider: { transform } } as unknown as Plugin.Context;
-  return { ctx, added, transform };
+  const store = new Map<string, unknown>(Object.entries(initialStorage));
+  const storage = {
+    get: vi.fn(async (key: string) => store.get(key)),
+    set: vi.fn(async (key: string, value: unknown) => void store.set(key, value)),
+  };
+  const hooks: { name: string; callback: (event: any) => Promise<void> | void; options?: unknown }[] = [];
+  const hook = vi.fn(async (name: string, callback: (event: any) => Promise<void> | void, hookOptions?: unknown) => {
+    hooks.push({ name, callback, options: hookOptions });
+    return { dispose: async () => {} };
+  });
+  const rpcHandlers: Record<string, (input: any, context?: any) => Promise<any>> = {};
+  const emitted: { name: string; data: unknown }[] = [];
+  const rpcRegister = vi.fn(async (_definition: unknown, handlers: typeof rpcHandlers) => {
+    Object.assign(rpcHandlers, handlers);
+    return { dispose: async () => {}, events: { emit: async (name: string, data: unknown) => void emitted.push({ name, data }) } };
+  });
+  const ctx = {
+    options,
+    provider: { transform },
+    storage,
+    session: { hook },
+    rpc: { register: rpcRegister },
+  } as unknown as Plugin.Context;
+
+  /** Runs the registered `model.request` hooks the way opencode would, returning the headers sent. */
+  async function modelRequestHeaders() {
+    const event = { headers: {} as Record<string, string> };
+    for (const registered of hooks.filter((h) => h.name === "model.request")) {
+      await registered.callback(event);
+    }
+    return event.headers;
+  }
+
+  /** Calls one of the plugin's RPC methods the way the TUI part would. */
+  async function callRpc(method: string, input: unknown = {}) {
+    const handler = rpcHandlers[method];
+    if (!handler) throw new Error(`RPC method ${method} was not registered`);
+    return handler(input, { signal: new AbortController().signal });
+  }
+
+  return { ctx, added, transform, store, hooks, rpcRegister, emitted, modelRequestHeaders, callRpc };
 }
 
-async function runSetup(options?: Record<string, unknown>) {
+async function runSetup(options?: Record<string, unknown>, initialStorage?: Record<string, unknown>) {
   const cacheDir = await mkdtemp(path.join(os.tmpdir(), "bifrost-plugin-v2-test-"));
-  const fake = fakeContext(options);
+  const fake = fakeContext(options, initialStorage);
   await createBifrostSetup(new Datasheet(cacheDir))(fake.ctx);
   return fake;
 }
@@ -203,5 +242,121 @@ describe("BifrostPlugin v2 setup", () => {
     const { added } = await runSetup({ contextSizeOverrides: { ollama: 16384 } });
 
     expect(added[0].models[0].limit.context).toBe(16384);
+  });
+
+  it("passes visionOverrides from plugin options through to the mapped models", async () => {
+    process.env.BIFROST_BASE_URL = "https://bifrost.example.com";
+    process.env.BIFROST_API_KEY = "virtual-key";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: "ollama/gemma4:31b" }] })));
+
+    const { added } = await runSetup({ visionOverrides: { ollama: true } });
+
+    expect(added[0].models[0].capabilities.input).toEqual(["text", "image"]);
+  });
+
+  describe("ZDR", () => {
+    beforeEach(() => {
+      process.env.BIFROST_BASE_URL = "https://bifrost.example.com";
+      process.env.BIFROST_API_KEY = "virtual-key";
+    });
+
+    function stubModels() {
+      const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: "openai/gpt-4o" }] }));
+      vi.stubGlobal("fetch", fetchMock);
+      return fetchMock;
+    }
+
+    it("sends the header on discovery and inference when the zdr option is enabled", async () => {
+      const fetchMock = stubModels();
+
+      const fake = await runSetup({ zdr: true });
+
+      expect(fetchMock.mock.calls[0][1].headers["x-bf-eh-zdr"]).toBe("true");
+      expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
+    });
+
+    it("sends no header by default", async () => {
+      const fetchMock = stubModels();
+
+      const fake = await runSetup();
+
+      expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty("x-bf-eh-zdr");
+      expect(await fake.modelRequestHeaders()).toEqual({});
+    });
+
+    it("adds the header per request rather than as a static provider setting", async () => {
+      stubModels();
+
+      const fake = await runSetup({ zdr: true });
+
+      expect(fake.added[0].info.settings).not.toHaveProperty("headers");
+    });
+
+    it("scopes the request hook to the bifrost provider", async () => {
+      stubModels();
+
+      const fake = await runSetup();
+
+      expect(fake.hooks).toHaveLength(1);
+      expect(fake.hooks[0]).toMatchObject({ name: "model.request", options: { providerID: "bifrost" } });
+    });
+
+    it("turns the header on and off over RPC without re-running setup", async () => {
+      stubModels();
+      const fake = await runSetup();
+
+      expect(await fake.callRpc("zdrSet", { enabled: true })).toEqual({ enabled: true, source: "saved" });
+      expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
+
+      expect(await fake.callRpc("zdrSet", { enabled: false })).toEqual({ enabled: false, source: "saved" });
+      expect(await fake.modelRequestHeaders()).toEqual({});
+    });
+
+    it("reports the config default until a choice is saved", async () => {
+      stubModels();
+      const fake = await runSetup({ zdr: true });
+
+      expect(await fake.callRpc("zdrGet")).toEqual({ enabled: true, source: "config" });
+      expect(fake.store.has("zdr")).toBe(false);
+    });
+
+    it("saves the choice so it outlives the config default", async () => {
+      stubModels();
+      const fake = await runSetup({ zdr: true });
+
+      await fake.callRpc("zdrSet", { enabled: false });
+
+      expect(fake.store.get("zdr")).toBe(false);
+      expect(await fake.callRpc("zdrGet")).toEqual({ enabled: false, source: "saved" });
+      expect(await fake.modelRequestHeaders()).toEqual({});
+    });
+
+    it("announces each change so every open TUI can update its footer", async () => {
+      stubModels();
+      const fake = await runSetup();
+
+      await fake.callRpc("zdrSet", { enabled: true });
+
+      expect(fake.emitted).toEqual([{ name: "zdrChanged", data: { enabled: true, source: "saved" } }]);
+    });
+
+    it("uses a previously saved choice on the next load, including for discovery", async () => {
+      const fetchMock = stubModels();
+
+      const fake = await runSetup({ zdr: false }, { zdr: true });
+
+      expect(fetchMock.mock.calls[0][1].headers["x-bf-eh-zdr"]).toBe("true");
+      expect(await fake.modelRequestHeaders()).toEqual({ "x-bf-eh-zdr": "true" });
+    });
+
+    it("registers neither the hook nor the RPC when the provider isn't registered", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ data: [] })));
+
+      const fake = fakeContext({ zdr: true });
+      await expect(createBifrostSetup()(fake.ctx)).rejects.toThrow("discovery returned no models");
+
+      expect(fake.rpcRegister).not.toHaveBeenCalled();
+      expect(fake.hooks).toHaveLength(0);
+    });
   });
 });

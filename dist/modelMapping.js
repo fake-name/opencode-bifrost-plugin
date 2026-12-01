@@ -112,6 +112,46 @@ export function buildSiblingContextIndex(models) {
     }
     return index;
 }
+/**
+ * Maps each base model name to whether a provider in this fetch says it accepts images. Bifrost
+ * only reports `architecture.input_modalities` for some providers (e.g. its OpenRouter
+ * passthrough), so this lets e.g. "anthropic/claude-sonnet-5" borrow what
+ * "openrouter/anthropic/claude-sonnet-5" reports. Models without that metadata aren't indexed.
+ */
+export function buildSiblingVisionIndex(models) {
+    const index = new Map();
+    for (const model of models) {
+        const inputModalities = model.architecture?.input_modalities;
+        if (!inputModalities) {
+            continue;
+        }
+        const slug = slugifyModelId(model.id);
+        index.set(slug, (index.get(slug) ?? false) || inputModalities.includes("image"));
+    }
+    return index;
+}
+/**
+ * Whether a model accepts image input: the user's override, else Bifrost's own metadata, else a
+ * sibling provider's, else the public datasheet. Unknown models are treated as text-only, since
+ * opencode sending an image to a model that can't take one fails the whole request.
+ */
+async function resolveImageInput(model, family, vision, datasheet) {
+    // Unlike context size, an override wins outright: it is also how a user turns vision *off* for a
+    // model whose deployment can't take images even though the metadata says the model can.
+    const override = vision.overrides?.[model.id] ?? vision.overrides?.[family];
+    if (typeof override === "boolean") {
+        return override;
+    }
+    const own = model.architecture?.input_modalities;
+    if (own) {
+        return own.includes("image");
+    }
+    const sibling = vision.sibling?.get(slugifyModelId(model.id));
+    if (sibling !== undefined) {
+        return sibling;
+    }
+    return (await datasheet.lookupVision(model.id)) ?? false;
+}
 async function resolveMaxInputTokens(model, family, overrides, siblingContext, datasheet) {
     if (model.max_input_tokens) {
         return { maxInputTokens: model.max_input_tokens, source: "bifrost" };
@@ -134,7 +174,7 @@ async function resolveMaxInputTokens(model, family, overrides, siblingContext, d
     return { maxInputTokens: DEFAULT_MAX_INPUT_TOKENS, source: "default" };
 }
 /** Resolves one Bifrost model's context size and capabilities, independent of opencode's API version. */
-export async function resolveModel(model, overrides, siblingContext, datasheet) {
+export async function resolveModel(model, overrides, siblingContext, datasheet, vision = {}) {
     const family = modelFamily(model.id);
     const resolved = await resolveMaxInputTokens(model, family, overrides, siblingContext, datasheet);
     const maxInputTokens = resolved.maxInputTokens;
@@ -150,18 +190,19 @@ export async function resolveModel(model, overrides, siblingContext, datasheet) 
         maxInputTokens,
         maxOutputTokens: model.max_output_tokens ?? Math.min(maxInputTokens, 4096),
         toolCall,
-        imageInput: model.architecture?.input_modalities?.includes("image") ?? false,
+        imageInput: await resolveImageInput(model, family, vision, datasheet),
         reasoningEfforts: reasoningEfforts(model),
     };
 }
 /** Resolves every discovered Bifrost model, cross-referencing context sizes across providers. */
-export async function resolveModels(models, overrides, datasheet) {
+export async function resolveModels(models, overrides, datasheet, visionOverrides = {}) {
     const siblingContext = buildSiblingContextIndex(models);
-    return Promise.all(models.map((model) => resolveModel(model, overrides, siblingContext, datasheet)));
+    const vision = { sibling: buildSiblingVisionIndex(models), overrides: visionOverrides };
+    return Promise.all(models.map((model) => resolveModel(model, overrides, siblingContext, datasheet, vision)));
 }
 /** Converts a single Bifrost model into opencode v1's provider-config model shape. */
-export async function toProviderModel(model, overrides, siblingContext, datasheet) {
-    return toProviderModelConfig(await resolveModel(model, overrides, siblingContext, datasheet));
+export async function toProviderModel(model, overrides, siblingContext, datasheet, vision = {}) {
+    return toProviderModelConfig(await resolveModel(model, overrides, siblingContext, datasheet, vision));
 }
 /** Formats a resolved model for opencode v1's `provider.<id>.models.<id>` config. */
 export function toProviderModelConfig(resolved) {
@@ -189,8 +230,8 @@ export function toProviderModelConfig(resolved) {
     };
 }
 /** Converts every discovered Bifrost model into opencode v1's `provider.bifrost.models` map. */
-export async function toProviderModels(models, overrides, datasheet) {
-    const resolved = await resolveModels(models, overrides, datasheet);
+export async function toProviderModels(models, overrides, datasheet, visionOverrides = {}) {
+    const resolved = await resolveModels(models, overrides, datasheet, visionOverrides);
     return Object.fromEntries(resolved.map((model) => [model.id, toProviderModelConfig(model)]));
 }
 //# sourceMappingURL=modelMapping.js.map
