@@ -107,20 +107,21 @@ afterEach(() => {
 });
 
 describe("BifrostPlugin v2 setup", () => {
-  it("registers thinking choices for dynamically discovered Opus, Sonnet and Haiku aliases", async () => {
+  it("registers image input and thinking choices for Mantle Claude 5.5 project aliases without a datasheet", async () => {
     delete process.env.BIFROST_BASE_URL;
     delete process.env.BIFROST_API_KEY;
     const ids = ["opus", "sonnet", "haiku"].map((family) =>
       `bedrock_mantle/${family}-project-123-anthropic.claude-${family}-5-5`,
     );
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(jsonResponse({
       data: ids.map((id) => ({ id, context_length: 1_000_000, max_output_tokens: 128_000 })),
-    })));
+    })).mockRejectedValue(new Error("datasheet unavailable")));
 
     const { added } = await runSetup({ baseUrl: "http://localhost:8080", apiKey: "test-virtual-key" });
     expect(added[0].models.map((model) => model.id)).toEqual(ids);
     for (const model of added[0].models) {
       expect(model.modelID).toBe(model.id);
+      expect(model.capabilities.input).toEqual(["text", "image"]);
       expect(model.limit).toEqual({ context: 1_000_000, output: 128_000 });
       expect(model.variants).toEqual([
         { id: "adaptive", settings: {} },

@@ -73,12 +73,16 @@ export class Datasheet {
   }
 
   /**
-   * Whether the registry says this model accepts image input, matched by base model name like
-   * `lookup`. `undefined` when the registry doesn't say either way.
+   * Checks the routing ID and then its native IDs against the same registry snapshot.
+   * The first explicit vision flag wins, including false.
    */
-  async lookupVision(modelId: string): Promise<boolean | undefined> {
+  async lookupVision(modelId: string, ...nativeIds: string[]): Promise<boolean | undefined> {
     const index = await this.getIndexWithBoundedWait();
-    return index?.vision?.[slugifyModelId(modelId)];
+    for (const id of [modelId, ...nativeIds]) {
+      const supported = index?.vision?.[slugifyModelId(id)];
+      if (typeof supported === "boolean") return supported;
+    }
+    return undefined;
   }
 
   private async getIndexWithBoundedWait(): Promise<DatasheetIndex | undefined> {

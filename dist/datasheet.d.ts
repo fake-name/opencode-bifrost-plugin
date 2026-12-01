@@ -17,10 +17,10 @@ export declare class Datasheet {
      */
     lookup(modelId: string): Promise<number | undefined>;
     /**
-     * Whether the registry says this model accepts image input, matched by base model name like
-     * `lookup`. `undefined` when the registry doesn't say either way.
+     * Checks the routing ID and then its native IDs against the same registry snapshot.
+     * The first explicit vision flag wins, including false.
      */
-    lookupVision(modelId: string): Promise<boolean | undefined>;
+    lookupVision(modelId: string, ...nativeIds: string[]): Promise<boolean | undefined>;
     private getIndexWithBoundedWait;
     private ensureRefreshing;
     private refresh;

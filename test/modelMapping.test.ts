@@ -310,6 +310,57 @@ describe("toProviderModel capabilities", () => {
     expect(result.modalities?.input).toEqual(["text"]);
   });
 
+  it.each(["bedrock_mantle/anthropic.claude-sonnet-4.5", "anthropic/claude-sonnet-4.5"])(
+    "looks up the native datasheet entry %s for a Mantle project alias", async (key) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+        [key]: { mode: "chat", supports_vision: true },
+      })));
+      const alias = "bedrock_mantle/sonnet-another-project-anthropic.claude-sonnet-4-5";
+      const models = await toProviderModels([{ id: alias, context_length: 32000 }], {}, await tmpDatasheet());
+      expect(Object.keys(models)).toEqual([alias]);
+      expect(models[alias].attachment).toBe(true);
+    },
+  );
+
+  it("borrows image support from the native sibling while honoring the alias's own modalities", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
+    const alias = "bedrock_mantle/sonnet-project-a-anthropic.claude-sonnet-4-5";
+    const textOnly = "bedrock_mantle/sonnet-project-b-anthropic.claude-sonnet-4-5";
+    const models = await toProviderModels([
+      { id: "openrouter/anthropic/claude-sonnet-4.5", architecture: { input_modalities: ["text", "image"] } },
+      { id: alias },
+      { id: textOnly, architecture: { input_modalities: ["text"] } },
+    ], {}, await tmpDatasheet());
+    expect(models[alias].attachment).toBe(true);
+    expect(models[textOnly].attachment).toBe(false);
+  });
+
+  it("honors negative catalog entries before falling back to a known Mantle model", async () => {
+    const alias = "bedrock_mantle/opus-project-a-anthropic.claude-opus-5-5";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      [alias]: { mode: "chat", supports_vision: false },
+      "anthropic/claude-opus-5-5": { mode: "chat", supports_vision: true },
+      "bedrock_mantle/anthropic.claude-sonnet-5-5": { mode: "chat", supports_vision: false },
+    })));
+    const sonnet = "bedrock_mantle/sonnet-project-b-anthropic.claude-sonnet-5-5";
+    const mapped = await toProviderModels([alias, sonnet].map((id) => ({ id })), {}, await tmpDatasheet());
+    expect(mapped[alias].attachment).toBe(false);
+    expect(mapped[sonnet].attachment).toBe(false);
+  });
+
+  it("only infers vision for known native Mantle models when the registry is unavailable", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
+    const fable = "bedrock_mantle/fable-project-a-anthropic.claude-fable-5-1";
+    const unknown = [
+      "bedrock_mantle/opus-project-a",
+      "bedrock_mantle/opus-project-a-anthropic.claude-opus-5-50",
+      "custom/opus-project-a-anthropic.claude-opus-5-5",
+    ];
+    const models = await toProviderModels([fable, ...unknown].map((id) => ({ id })), {}, await tmpDatasheet());
+    expect(models[fable].attachment).toBe(true);
+    for (const id of unknown) expect(models[id].attachment).toBe(false);
+  });
+
   it("names models as ProviderName: ModelName, ignoring Bifrost's own name", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no datasheet")));
     const model: BifrostModel = {

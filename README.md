@@ -165,7 +165,10 @@ opencode only sends image attachments to models it believes accept them, so the 
 2. **Bifrost's own metadata**.
 3. **Another provider in the same Bifrost instance** serving the same base model, e.g. `anthropic/claude-sonnet-5` borrows what `openrouter/anthropic/claude-sonnet-5` reports.
 4. **Bifrost's public model registry**, via its `supports_vision` flag.
-5. **Text-only** if none of the above know the model.
+5. Bedrock Mantle's Claude Opus, Sonnet and Haiku 5.5 and Fable 5.1 accept images even when the registry is unavailable.
+6. **Text-only** for other models when no source reports image support.
+
+For a Mantle project alias such as `bedrock_mantle/opus-project-name-anthropic.claude-opus-5-5`, the plugin checks the alias, then `anthropic.claude-opus-5-5` and `claude-opus-5-5` when looking up image support. Requests to Bifrost use the full project alias.
 
 Model names are matched case-insensitively, with `.` and `-` treated as the same and a trailing `*` ignored, so `claude-sonnet-5.5` and `claude-sonnet-5-5*` count as the same model. Names that differ in other ways, such as `gemma4:31b` versus `gemma-4-31b`, don't match; use `visionOverrides` for those:
 

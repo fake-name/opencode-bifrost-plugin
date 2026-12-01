@@ -38,6 +38,12 @@ const DEFAULT_EFFORTS = ["low", "medium", "high"];
 const CLAUDE_55_EFFORTS = [...DEFAULT_EFFORTS, "xhigh", "max"];
 const CLAUDE_55 = /(?:^|[./_-])claude-(?:opus|sonnet|haiku)-5[.-]5(?:-\d{8})?(?:-v\d+:\d+)?$/i;
 
+const MANTLE_CLAUDE_ID = /^bedrock_mantle\/(?:[^/]+-)?anthropic\.(claude-[^/]+)$/i;
+// Native models confirmed to accept images when discovery and the public registry have no data.
+const MANTLE_VISION_MODELS = new Set([
+  "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1",
+]);
+
 /** Keep the routing id intact; only inspect its underlying model suffix for missing metadata. */
 export function reasoningEfforts(model: BifrostModel): string[] {
   const advertised = model.reasoning?.supported_efforts;
@@ -190,8 +196,7 @@ export interface VisionSources {
 
 /**
  * Whether a model accepts image input: the user's override, else Bifrost's own metadata, else a
- * sibling provider's, else the public datasheet. Unknown models are treated as text-only, since
- * opencode sending an image to a model that can't take one fails the whole request.
+ * sibling provider's, else the public datasheet. Known Mantle models have an offline fallback.
  */
 async function resolveImageInput(
   model: BifrostModel,
@@ -209,11 +214,16 @@ async function resolveImageInput(
   if (own) {
     return own.includes("image");
   }
-  const sibling = vision.sibling?.get(slugifyModelId(model.id));
-  if (sibling !== undefined) {
-    return sibling;
+  // Mantle project aliases end in their native ID. Consult both catalog spellings
+  // (anthropic.claude-… and claude-…) while keeping the full alias for requests.
+  const nativeName = MANTLE_CLAUDE_ID.exec(model.id)?.[1];
+  const nativeIds = nativeName ? [`anthropic.${nativeName}`, nativeName] : [];
+  for (const id of [model.id, ...nativeIds]) {
+    const sibling = vision.sibling?.get(slugifyModelId(id));
+    if (sibling !== undefined) return sibling;
   }
-  return (await datasheet.lookupVision(model.id)) ?? false;
+  const registered = await datasheet.lookupVision(model.id, ...nativeIds);
+  return registered ?? (nativeName !== undefined && MANTLE_VISION_MODELS.has(slugifyModelId(nativeName)));
 }
 
 async function resolveMaxInputTokens(

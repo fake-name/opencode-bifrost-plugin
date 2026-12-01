@@ -59,21 +59,22 @@ describe("BifrostPlugin config hook", () => {
     expect(hostLog).not.toHaveBeenCalled();
   });
 
-  it("registers Claude 5.5 thinking choices for project aliases using JSON plugin options", async () => {
+  it("registers image input and thinking choices for Claude 5.5 project aliases without a datasheet", async () => {
     delete process.env.BIFROST_BASE_URL;
     delete process.env.BIFROST_API_KEY;
     const ids = ["opus", "sonnet", "haiku"].map((family) =>
       `bedrock_mantle/${family}-charge-number-anthropic.claude-${family}-5-5`,
     );
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(jsonResponse({
       data: ids.map((id) => ({ id, context_length: 1_000_000, max_output_tokens: 128_000 })),
-    })));
+    })).mockRejectedValue(new Error("datasheet unavailable")));
     const hooks = await testPlugin({ baseUrl: "http://localhost:8080", apiKey: "test-virtual-key" });
     const cfg: Record<string, any> = {};
     await hooks.config?.(cfg as any);
     expect(Object.keys(cfg.provider.bifrost.models)).toEqual(ids);
     for (const id of ids) {
       expect(cfg.provider.bifrost.models[id]).toMatchObject({
+        attachment: true, modalities: { input: ["text", "image"] },
         reasoning: true, limit: { context: 1_000_000, output: 128_000 },
       });
       expect(cfg.provider.bifrost.models[id].variants).toEqual({
